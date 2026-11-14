@@ -1,207 +1,203 @@
-# Bluesky Summarizer
+## Bluesky Summarizer
 
-A Flask-based web service that collects posts from Bluesky on a given topic and generates AI-powered summaries using Google's Gemini API.
+A small Flask web service that searches [Bluesky](https://bsky.app) for posts about a topic and uses an LLM to turn them into a short, neutral summary. Users can also subscribe an email address to topics and get fresh summaries by email once a week.
 
-## 🚀 Features
+Live deployment: https://bluesky-summarizer.fly.dev
 
-- **Topic-based Search**: Search for posts on Bluesky using any topic or keyword
-- **AI-Powered Summaries**: Generate intelligent summaries using Google's Gemini 2.0 Flash model
-- **RESTful API**: Simple HTTP endpoints for easy integration
-- **Retry Logic**: Robust error handling with automatic retries for AI calls
-- **CORS Support**: Ready for web application integration
-- **Docker Support**: Containerized deployment ready
-- **Fly.io Integration**: Production deployment configuration included
+## How it works
 
-## 🛠️ Installation
+1. **Search** – the service logs in to Bluesky and searches posts for the given topic (`app.bsky.feed.search_posts`, sorted by `top`).
+2. **Summarize** – the posts are sent to an LLM (`big-pickle` via [opencode.ai Zen](https://opencode.ai/zen), using the OpenAI SDK). The prompt wraps the posts in `<posts>` tags and tells the model to treat them as data only, which protects against prompt injection. Failed AI calls are retried up to 3 times (3 s, then 6 s delay).
+3. **Deliver** – the summary is either returned by the API or emailed through Mailjet to everyone subscribed to that topic.
+4. **Schedule** – a Val.town cron job calls the trigger endpoint every Monday at 08:00.
 
-### Prerequisites
+If no posts are found for a topic, the summary text says so instead of calling the AI.
 
-- Python 3.11+
-- uv (for building and dependency management)
-- Bluesky account credentials
-- Google Gemini API key
-- Database on Turso
+## Tech stack
 
-### Local Development
+| Area | Technology |
+|------|------------|
+| Language | Python 3.11 |
+| Web framework | Flask 3, flask-cors |
+| Bluesky access | `atproto` (AT Protocol SDK) |
+| Summaries (current) | OpenAI SDK pointed at opencode.ai Zen, model `big-pickle` |
+| Summaries (legacy) | Google Gemini (`google-genai`, `gemini-2.0-flash`), kept in `call_google_ai` but not used by the endpoints |
+| Database | Turso (hosted SQLite) through `libsql` |
+| Email | Mailjet (`mailjet-rest`, API v3.1) |
+| Retries | `retry` |
+| Configuration | `python-dotenv` |
+| Dependency management | `uv`, `hatchling` |
+| Testing | `pytest`, `unittest.mock` |
+| Container | Docker (multi-stage build) |
+| Hosting | Fly.io (region `fra`) |
+| Scheduler | Val.town cron |
+| CI | GitHub Actions |
 
-1. **Clone the repository**
-   ```bash
-   git clone <repository-url>
-   cd bluesky-summarizer
-   ```
+## Project structure
 
-2. **Install dependencies**
-   ```bash
-   uv sync
-   ```
+```
+bluesky_summarizer.py   Entry point (exposes the Flask app, runs it locally on port 5000)
+routes.py               Flask app, endpoints, topic validation, lazy service instances
+post_summarizer.py      Bluesky search + AI summarization (PostSummarizer)
+database.py             Turso/libSQL access (users and followed topics)
+mail_sender.py          Mailjet email sending (MailSender)
+valtown_cron            Val.town cron job that triggers the weekly emails
+test/                   Tests with mocked external services
+Dockerfile              Multi-stage image, serves on port 8080
+fly.toml                Fly.io configuration
+.github/workflows/      tests.yml (tests on push to main), fly-deploy.yml (deploy workflow)
+```
 
-3. **Set up environment variables**
-   
-   Create a `.env` file in the project root with your API credentials:
-   ```bash
-   GENAIKEY=your-google-gemini-api-key
-   BSKYLOGIN=your-bluesky-username
-   BSKYPASS=your-bluesky-password
-   SENDER_EMAIL=your-sender-email@example.com
-   MJ_APIKEY_PUBLIC=your-mailjet-public-key
-   MJ_APIKEY_PRIVATE=your-mailjet-private-key
-   ```
-   
-   > **Note**: The `.env` file is automatically ignored by git to keep your credentials secure.
+## Requirements
 
-4. **Run the application**
-   ```bash
-   uv run python bluesky_summarizer.py
-   ```
+- Python 3.11
+- [uv](https://docs.astral.sh/uv/)
+- A Bluesky account
+- An opencode.ai Zen API key
+- A Google Gemini API key (still required at startup, see Configuration)
+- A Turso database
+- A Mailjet account with a verified sender address
 
-The application will be available at `http://localhost:5000`
+## Configuration
 
-## 📖 API Documentation
+Settings are read from environment variables. Locally, put them in a `.env` file in the project root (it is git-ignored).
 
-### Get Topic Summary
+| Variable | Description |
+|----------|-------------|
+| `ZENAIKEY` | opencode.ai Zen API key, used to generate summaries |
+| `GENAIKEY` | Google Gemini API key. The legacy client is still created at startup, so the app will not start without it |
+| `BSKYLOGIN` | Bluesky handle, e.g. `user.bsky.social` |
+| `BSKYPASS` | Bluesky password or app password |
+| `TURSO_DATABASE_URL` | Turso database URL |
+| `TURSO_AUTH_TOKEN` | Turso auth token |
+| `MJ_APIKEY_PUBLIC` | Mailjet public API key |
+| `MJ_APIKEY_PRIVATE` | Mailjet private API key |
+| `SENDER_EMAIL` | Verified sender address used in outgoing emails |
+| `SENDING_KEY` | Secret that must be sent in the `X-API-Key` header to trigger email sending |
 
-**Endpoint:** `GET /summary/<topic>`
+Example `.env`:
 
-**Description:** Retrieves recent posts about a specific topic from Bluesky and generates an AI summary.
+```bash
+ZENAIKEY=...
+GENAIKEY=...
+BSKYLOGIN=user.bsky.social
+BSKYPASS=...
+TURSO_DATABASE_URL=libsql://your-db.turso.io
+TURSO_AUTH_TOKEN=...
+MJ_APIKEY_PUBLIC=...
+MJ_APIKEY_PRIVATE=...
+SENDER_EMAIL=noreply@example.com
+SENDING_KEY=a-long-random-string
+```
 
-**Parameters:**
-- `topic` (path parameter): The topic to search for (URL-encoded)
+### Database
 
-**Example Request:**
+The app expects two tables in the Turso database:
+
+- `users` – `id`, `email` (unique)
+- `registered_topics` – `user_id` (references `users.id`), `topic`
+
+There is no migration script in the repository, so create them manually.
+
+## Running locally
+
+```bash
+uv sync
+uv run python bluesky_summarizer.py
+```
+
+The API is available at `http://127.0.0.1:5000`.
+
+## API
+
+### `GET /summary/<topic>`
+
+Returns a summary of the latest top Bluesky posts about the topic.
+
 ```bash
 curl "http://localhost:5000/summary/Elon%20Musk"
 ```
 
-**Example Response:**
 ```json
 {
   "topic": "Elon Musk",
-  "summary": "Recent posts about Elon Musk discuss his latest ventures in space technology and social media activities..."
+  "summary": "..."
 }
 ```
 
-### Trigger Summary Emails
+### `POST /topic/register`
 
-**Endpoint:** `GET /trigger/summaries/send`
+Subscribes an email address to a topic. The user record is created automatically if it does not exist.
 
-**Description:** Triggers the sending of summary emails to all registered users. Requires API key authentication via header.
+```bash
+curl -X POST "http://localhost:5000/topic/register" \
+  -H "Content-Type: application/json" \
+  -d '{"email": "user@example.com", "topic": "Elon Musk"}'
+```
 
-**Headers:**
-- `X-API-Key` (required): The secret API key for authentication
+| Status | Meaning |
+|--------|---------|
+| `201` | Topic registered |
+| `400` | `email` or `topic` missing, or the email already follows this topic |
+| `500` | The topic could not be saved |
 
-**Example Request:**
+Topic rules: up to 40 characters; letters, digits, underscores, spaces and `- # + @ .` only.
+
+### `GET /trigger/summaries/send`
+
+Generates a summary for every registered email and topic pair and emails it. Protected by an API key.
+
 ```bash
 curl "http://localhost:5000/trigger/summaries/send" \
-  -H "X-API-Key: your-secret-key"
+  -H "X-API-Key: your-sending-key"
 ```
 
-**Example Response:**
-- `200 OK`: Emails sent successfully
-- `400 Bad Request`: Invalid or missing API key
+| Status | Meaning |
+|--------|---------|
+| `200` | Emails sent |
+| `400` | Missing or invalid key (compared in constant time with `SENDING_KEY`) |
 
-## 🧪 Testing
+## Scheduled emails
 
-Run the test suite:
+`valtown_cron` is a Val.town cron function with the schedule `0 8 * * 1` (every Monday at 08:00). It calls the trigger endpoint on the Fly.io deployment and sends `SENDING_KEY` in the `X-API-Key` header. Set `SENDING_KEY` in Val.town to the same value as on the server.
+
+## Tests
+
 ```bash
-uv run pytest
+uv sync --group dev
+uv run pytest test/
 ```
 
-## 🐳 Docker Deployment
+Bluesky, the AI clients, the database and Mailjet are mocked, so no credentials are needed. Tests run automatically on every push to `main` (`.github/workflows/tests.yml`).
 
-### Build and Run Locally
+## Docker
+
 ```bash
 docker build -t bluesky-summarizer .
-docker run -p 8080:8080 \
-  --env-file .env \
-  bluesky-summarizer
+docker run -p 8080:8080 --env-file .env bluesky-summarizer
 ```
 
-Or with individual environment variables:
+The image is built in two stages (dependencies installed with `uv` in `python:3.11`, then copied to `python:3.11-slim`) and serves the Flask app on port 8080.
+
+## Deployment (Fly.io)
+
+The app is configured in `fly.toml`: app `bluesky-summarizer`, region `fra`, one shared CPU with 1 GB RAM, HTTPS enforced, machines stop automatically when idle and start on demand.
+
 ```bash
-docker run -p 8080:8080 \
-  -e GENAIKEY="your-api-key" \
-  -e BSKYLOGIN="your-username" \
-  -e BSKYPASS="your-password" \
-  bluesky-summarizer
+fly secrets set ZENAIKEY=... GENAIKEY=... BSKYLOGIN=... BSKYPASS=... \
+  TURSO_DATABASE_URL=... TURSO_AUTH_TOKEN=... \
+  MJ_APIKEY_PUBLIC=... MJ_APIKEY_PRIVATE=... SENDER_EMAIL=... SENDING_KEY=...
+fly deploy
 ```
 
-### Deploy to Fly.io
+`.github/workflows/fly-deploy.yml` can deploy from GitHub Actions (needs the `FLY_API_TOKEN` secret), but its push trigger is currently commented out, so deployments are done manually.
 
-1. **Install Fly CLI**
-   ```bash
-   curl -L https://fly.io/install.sh | sh
-   ```
+## Security notes
 
-2. **Deploy**
-   ```bash
-   fly deploy
-   ```
+- Topics are validated (length and allowed characters) before they are stored or searched.
+- Post content is passed to the model as data inside `<posts>` tags with an explicit instruction not to follow instructions found in it.
+- The trigger endpoint is protected by a secret key compared with `secrets.compare_digest`.
 
-3. **Set environment variables**
-   ```bash
-    fly secrets set GENAIKEY="your-api-key"
-    fly secrets set BSKYLOGIN="your-username"
-    fly secrets set BSKYPASS="your-password"
-    fly secrets set SENDER_EMAIL="your-sender-email@example.com"
-    fly secrets set MJ_APIKEY_PUBLIC="your-mailjet-public-key"
-    fly secrets set MJ_APIKEY_PRIVATE="your-mailjet-private-key"
-    ```
+## Authors
 
-## 🔧 Configuration
-
-All configuration is handled through a `.env` file in the project root. The application automatically loads these values on startup.
-
-### Required Environment Variables
-
-Create a `.env` file with the following variables:
-
-| Variable | Description | Example |
-|----------|-------------|---------|
-| `GENAIKEY` | Google Gemini API key | `AIzaSyC...` |
-| `BSKYLOGIN` | Bluesky username/handle | `user.bsky.social` |
-| `BSKYPASS` | Bluesky password | `your-password` |
-| `SENDER_EMAIL` | Email address for sending notifications | `noreply@example.com` |
-| `MJ_APIKEY_PUBLIC` | MailJet public API key | `your-public-key` |
-| `MJ_APIKEY_PRIVATE` | MailJet private API key | `your-private-key` |
-
-### API Keys Setup
-
-1. **Google Gemini API Key**: 
-   - Visit [Google AI Studio](https://ai.google.dev/gemini-api/docs/quickstart)
-   - Create a new API key
-   - Add it to your `.env` file as `GENAIKEY`
-
-2. **Bluesky Credentials**:
-   - Use your Bluesky handle (e.g., `user.bsky.social`)
-   - Use your account password or app-specific password
-   - Add them to your `.env` file as `BSKYLOGIN` and `BSKYPASS`
-
-## 🏗️ Architecture
-
-The application consists of:
-
-- **PostSummarizer Class**: Core logic for fetching posts and generating summaries
-- **Flask API**: RESTful endpoints for web service functionality
-- **Retry Logic**: Automatic retry mechanism for API calls
-- **Mock Support**: Dependency injection for testing
-
-## 🤝 Contributing
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit your changes (`git commit -m 'Add amazing feature'`)
-4. Push to the branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
-
-## 👥 Authors
-
-- **Stasiu and Marek** - Initial work
-
-## 🔮 Roadmap
-
-- [ ] Implement daily scheduled summaries
-- [ ] Add email notification system
-- [ ] Support for multiple social media platforms
-- [ ] Enhanced filtering and date range selection
-- [ ] User authentication and personalized topics
-- [ ] Data persistence and historical summaries
+Stasiu and Marek
