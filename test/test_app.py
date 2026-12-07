@@ -20,7 +20,7 @@ class TestPostSummarizer(unittest.TestCase):
     @staticmethod
     def setup_mocks():
         zenai_mock = MagicMock()
-        zenai_mock.chat.completions.create.choices[0].message.content = "Summary of posts"
+        zenai_mock.chat.completions.create.return_value.choices[0].message.content = "Summary of posts"
         genai_mock = MagicMock()
         genai_mock.models.generate_content.return_value.text = "Summary of posts"
         bsky_mock = MagicMock()
@@ -77,6 +77,48 @@ class TestPostSummarizer(unittest.TestCase):
             PostSummarizer(genai_mock, None, zenai_mock)
         self.assertEqual(str(context.exception), "BSKYLOGIN environment variable is not set")
 
+    @staticmethod
+    def setup_openrouter_mock():
+        openrouter_mock = MagicMock()
+        openrouter_mock.chat.completions.create.return_value.choices[0].message.content = "OpenRouter summary"
+        return openrouter_mock
+
+    def test_summarize_uses_openrouter_first(self):
+        genai_mock, bsky_mock, zenai_mock = self.setup_mocks()
+        openrouter_mock = self.setup_openrouter_mock()
+        with patch.dict(os.environ, {'OPENROUTERKEY': 'fake-key'}):
+            summarizer_test = PostSummarizer(genai_mock, bsky_mock, zenai_mock, openrouter_mock)
+            posts = summarizer_test.get_latest_posts("UCL")
+            summary = summarizer_test.summarize(posts)
+
+        self.assertEqual(summary, "OpenRouter summary")
+        openrouter_mock.chat.completions.create.assert_called()
+        zenai_mock.chat.completions.create.assert_not_called()
+
+    def test_summarize_falls_back_to_zen_ai(self):
+        genai_mock, bsky_mock, zenai_mock = self.setup_mocks()
+        openrouter_mock = self.setup_openrouter_mock()
+        openrouter_mock.chat.completions.create.side_effect = Exception("boom")
+        with patch.dict(os.environ, {'OPENROUTERKEY': 'fake-key'}):
+            summarizer_test = PostSummarizer(genai_mock, bsky_mock, zenai_mock, openrouter_mock)
+            posts = summarizer_test.get_latest_posts("UCL")
+            summary = summarizer_test.summarize(posts)
+
+        self.assertEqual(summary, "Summary of posts")
+        zenai_mock.chat.completions.create.assert_called()
+
+    def test_openrouter_skipped_without_key(self):
+        genai_mock, bsky_mock, zenai_mock = self.setup_mocks()
+        with patch.dict(os.environ, {}, clear=True):
+            os.environ['ZENAIKEY'] = 'fake-zen-key'
+            summarizer_test = PostSummarizer(genai_mock, bsky_mock, zenai_mock)
+            posts = summarizer_test.get_latest_posts("UCL")
+            summary = summarizer_test.summarize(posts)
+
+        self.assertIsNone(summarizer_test.openrouter_client)
+        self.assertEqual(summary, "Summary of posts")
+        zenai_mock.chat.completions.create.assert_called()
+
     @patch('routes.get_summarizer')
     def test_ai_not_called_without_posts(self, mock_get_summarizer):
         genai_mock = MagicMock()
@@ -110,7 +152,7 @@ class TestPostSummarizer(unittest.TestCase):
         genai_mock, bsky_mock, zenai_mock = self.setup_mocks()
         summarizer_mock = MagicMock()
         summarizer_mock.get_latest_posts.return_value = [MagicMock(), MagicMock()]
-        summarizer_mock.call_zen_ai.return_value = "Summary of posts"
+        summarizer_mock.summarize.return_value = "Summary of posts"
         mock_get_summarizer.return_value = summarizer_mock
 
         response = self.app.get('/summary/Elon%20Musk')
