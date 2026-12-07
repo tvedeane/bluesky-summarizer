@@ -25,7 +25,7 @@ class PostSummarizer:
                 api_key=openrouter_key,
                 base_url="https://openrouter.ai/api/v1",
             )
-            self.openrouter_model = os.environ.get('OPENROUTERMODEL') or "meta-llama/llama-3.1-8b-instruct:free"
+            self.openrouter_model = os.environ.get('OPENROUTERMODEL') or "google/gemma-4-31b-it:free"
         else:
             self.openrouter_client = None
             self.openrouter_model = None
@@ -81,6 +81,7 @@ class PostSummarizer:
     def call_openrouter_ai(self, latest_posts):
         if self.openrouter_client is None:
             raise RuntimeError("OPENROUTERKEY environment variable is not set")
+        print("calling OpenRouter ai...")
         response = self.openrouter_client.chat.completions.create(
             model=self.openrouter_model,
             messages=[
@@ -96,6 +97,7 @@ class PostSummarizer:
                 return self.call_openrouter_ai(latest_posts)
             except Exception as e:
                 print(f"OpenRouter call failed, falling back to Zen AI: {e}")
+        print("calling zen ai...")
         return self.call_zen_ai(latest_posts)
 
     @staticmethod
