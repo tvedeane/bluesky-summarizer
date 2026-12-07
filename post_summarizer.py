@@ -17,6 +17,7 @@ class PostSummarizer:
             api_key=zenai_key,
             base_url="https://opencode.ai/zen/v1",
         )
+        self.zen_model = os.environ.get('ZENMODEL') or "big-pickle"
 
         genai_key = os.environ.get('GENAIKEY')
         if not genai_key and not genai_client:
@@ -66,7 +67,7 @@ class PostSummarizer:
             "Provide a neutral summary of these posts."
         )
         response = self.openai_client.chat.completions.create(
-            model="big-pickle",
+            model=self.zen_model,
             messages=[
                 {"role": "user", "content": prompt}
             ],

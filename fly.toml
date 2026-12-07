@@ -3,10 +3,14 @@
 # See https://fly.io/docs/reference/configuration/ for information about how to use this file.
 #
 
-app = 'bluesky-summarizer'
+app = 'bluesky-summarizer-sj'
 primary_region = 'fra'
 
 [build]
+
+
+[env]
+  ZENMODEL = "deepseek-v4-flash-free"
 
 [http_service]
   internal_port = 8080
