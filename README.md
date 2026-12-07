@@ -64,7 +64,9 @@ Settings are read from environment variables. Locally, put them in a `.env` file
 
 | Variable | Description |
 |----------|-------------|
-| `ZENAIKEY` | opencode.ai Zen API key, used to generate summaries |
+| `OPENROUTERKEY` | OpenRouter API key. Optional — if unset, OpenRouter calls are skipped and Zen AI is used directly |
+| `OPENROUTERMODEL` | OpenRouter model id (defaults to `meta-llama/llama-3.1-8b-instruct:free`, a free model) |
+| `ZENAIKEY` | opencode.ai Zen API key, used to generate summaries (fallback when OpenRouter is unavailable or fails) |
 | `GENAIKEY` | Google Gemini API key. The legacy client is still created at startup, so the app will not start without it |
 | `BSKYLOGIN` | Bluesky handle, e.g. `user.bsky.social` |
 | `BSKYPASS` | Bluesky password or app password |
@@ -78,6 +80,7 @@ Settings are read from environment variables. Locally, put them in a `.env` file
 Example `.env`:
 
 ```bash
+OPENROUTERKEY=...
 ZENAIKEY=...
 GENAIKEY=...
 BSKYLOGIN=user.bsky.social
