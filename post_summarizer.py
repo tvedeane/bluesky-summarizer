@@ -25,7 +25,7 @@ class PostSummarizer:
                 api_key=openrouter_key,
                 base_url="https://openrouter.ai/api/v1",
             )
-            self.openrouter_model = os.environ.get('OPENROUTERMODEL') or "google/gemma-4-31b-it:free"
+            self.openrouter_model = os.environ.get('OPENROUTERMODEL') or "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
         else:
             self.openrouter_client = None
             self.openrouter_model = None
