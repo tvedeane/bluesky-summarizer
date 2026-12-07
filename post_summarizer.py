@@ -29,6 +29,8 @@ class PostSummarizer:
         else:
             self.openrouter_client = None
             self.openrouter_model = None
+        print(f"OpenRouter configured: {self.openrouter_client is not None} "
+              f"(model: {self.openrouter_model})")
 
         genai_key = os.environ.get('GENAIKEY')
         if not genai_key and not genai_client:
@@ -92,13 +94,22 @@ class PostSummarizer:
         return response.choices[0].message.content
 
     def summarize(self, latest_posts):
+        openrouter_error = None
         if self.openrouter_client is not None:
             try:
                 return self.call_openrouter_ai(latest_posts)
             except Exception as e:
+                openrouter_error = e
                 print(f"OpenRouter call failed, falling back to Zen AI: {e}")
         print("calling zen ai...")
-        return self.call_zen_ai(latest_posts)
+        try:
+            return self.call_zen_ai(latest_posts)
+        except Exception as zen_error:
+            if openrouter_error is not None:
+                raise RuntimeError(
+                    f"Both AI providers failed. OpenRouter: {openrouter_error} | Zen: {zen_error}"
+                ) from zen_error
+            raise
 
     @staticmethod
     def _summarization_prompt(latest_posts):
